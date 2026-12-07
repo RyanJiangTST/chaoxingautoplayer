@@ -4,9 +4,9 @@
         Title="设置"
         Icon="assets/branding/logo-256.png"
         Width="620"
-        Height="550"
+        Height="590"
         MinWidth="560"
-        MinHeight="500"
+        MinHeight="540"
         Background="#F5F7FB"
         FontFamily="Microsoft YaHei UI"
         ResizeMode="CanResize"
@@ -122,12 +122,18 @@
 
                     <RadioButton x:Name="SkipQuizRadio"
                                  GroupName="QuizMode"
-                                 Content="自动跳过学习测验（不提交答案）"
+                                 Content="关闭学习测验后继续当前视频（不提交答案）"
+                                 Margin="0,0,0,12"
+                                 Checked="QuizMode_Changed" />
+
+                    <RadioButton x:Name="SkipVideoQuizRadio"
+                                 GroupName="QuizMode"
+                                 Content="跳过当前视频并进入下一个视频（不提交答案）"
                                  Margin="0,0,0,14"
                                  Checked="QuizMode_Changed" />
 
                     <Border Background="#EEF4FF" BorderBrush="#DBE7FF" BorderThickness="1" CornerRadius="6" Padding="10">
-                        <TextBlock Text="自动跳过仅点击页面提供的关闭/跳过入口，找不到入口时会暂停。只处理视频中弹出的学习测验，不处理章节测验、作业或考试。"
+                        <TextBlock Text="自动跳过仅点击页面提供的关闭/跳过入口，不提交答案。前一种会继续当前视频；后一种会放弃当前视频并进入下一个视频，关闭或切换失败时会暂停。只处理视频中弹出的学习测验，不处理章节测验、作业或考试。"
                                    TextWrapping="Wrap"
                                    Foreground="#475569" />
                     </Border>

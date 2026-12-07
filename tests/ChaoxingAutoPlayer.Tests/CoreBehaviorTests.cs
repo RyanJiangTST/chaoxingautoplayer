@@ -166,8 +166,10 @@ public class CoreBehaviorTests
         Assert.Equal("page-answer", attempt.Source);
     }
 
-    [Fact]
-    public void Skip_mode_never_submits_page_marked_answers()
+    [Theory]
+    [InlineData(InteractiveQuizMode.Skip)]
+    [InlineData(InteractiveQuizMode.SkipCurrentVideo)]
+    public void Skip_modes_never_submit_page_marked_answers(InteractiveQuizMode mode)
     {
         var solver = new PageMetadataQuizSolver();
         var prompt = new InteractiveQuizPrompt(
@@ -181,9 +183,48 @@ public class CoreBehaviorTests
 
         var attempts = solver.BuildAttempts(
             prompt,
-            new PlayerSettings { QuizMode = InteractiveQuizMode.Skip });
+            new PlayerSettings { QuizMode = mode });
 
         Assert.Empty(attempts);
+    }
+
+    [Fact]
+    public void Queue_skips_an_attempted_current_video_and_moves_forward()
+    {
+        var videos = new[]
+        {
+            Video("a", 0),
+            Video("b", 1),
+            Video("c", 2),
+        };
+
+        var next = TaskQueuePlanner.FindNext(
+            videos,
+            selectedTaskKey: "b",
+            endedTaskKey: "b",
+            completed: new HashSet<string> { "a" },
+            attempted: new HashSet<string> { "b" });
+
+        Assert.Equal("c", next?.Key);
+    }
+
+    [Fact]
+    public void Queue_does_not_wrap_back_to_a_skipped_current_video()
+    {
+        var videos = new[]
+        {
+            Video("a", 0),
+            Video("b", 1),
+        };
+
+        var next = TaskQueuePlanner.FindNext(
+            videos,
+            selectedTaskKey: "b",
+            endedTaskKey: "b",
+            completed: new HashSet<string> { "a" },
+            attempted: new HashSet<string> { "b" });
+
+        Assert.Null(next);
     }
 
     [Fact]
@@ -261,7 +302,7 @@ public class CoreBehaviorTests
                 Muted = false,
                 CursorBehavior = CursorBehavior.PauseOnLeave,
                 LockReady = true,
-                QuizMode = InteractiveQuizMode.AutoAttempt,
+                QuizMode = InteractiveQuizMode.SkipCurrentVideo,
                 PreferredOption = 3,
                 SecondaryOption = 1,
                 TryRemainingOptions = false,
@@ -273,7 +314,7 @@ public class CoreBehaviorTests
             Assert.False(loaded.Muted);
             Assert.Equal(CursorBehavior.PauseOnLeave, loaded.CursorBehavior);
             Assert.True(loaded.LockReady);
-            Assert.Equal(InteractiveQuizMode.AutoAttempt, loaded.QuizMode);
+            Assert.Equal(InteractiveQuizMode.SkipCurrentVideo, loaded.QuizMode);
             Assert.Equal(3, loaded.PreferredOption);
             Assert.Equal(1, loaded.SecondaryOption);
             Assert.False(loaded.TryRemainingOptions);
@@ -286,6 +327,15 @@ public class CoreBehaviorTests
                 Directory.Delete(root, recursive: true);
             }
         }
+    }
+
+    [Fact]
+    public void Existing_quiz_mode_values_remain_stable()
+    {
+        Assert.Equal(0, (int)InteractiveQuizMode.PauseAndPrompt);
+        Assert.Equal(1, (int)InteractiveQuizMode.AutoAttempt);
+        Assert.Equal(2, (int)InteractiveQuizMode.Skip);
+        Assert.Equal(3, (int)InteractiveQuizMode.SkipCurrentVideo);
     }
 
     private static TaskPoint Video(string key, int order) =>

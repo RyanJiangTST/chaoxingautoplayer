@@ -47,6 +47,7 @@ public partial class MainWindow : Window
     private bool _initialized;
     private bool _quizPaused;
     private bool _quizWaitingForResult;
+    private bool _skipVideoAfterQuizPending;
     private InteractiveQuizPrompt? _activeQuiz;
     private string _activeQuizFrameId = string.Empty;
     private IReadOnlyList<InteractiveQuizAttempt> _quizAttempts = Array.Empty<InteractiveQuizAttempt>();
@@ -76,6 +77,7 @@ public partial class MainWindow : Window
         _bridge.QuizDetected += OnQuizDetected;
         _bridge.QuizResolved += OnQuizResolved;
         _bridge.QuizSkipped += OnQuizSkipped;
+        _bridge.QuizSkipFailed += OnQuizSkipFailed;
         _bridge.QuizWrong += OnQuizWrong;
         _bridge.QuizNeedsAttention += OnQuizNeedsAttention;
         _bridge.NavigationStarting += OnNavigationStarting;
@@ -163,6 +165,7 @@ public partial class MainWindow : Window
         _course = course;
         _currentVideo = null;
         _selectedTaskKey = string.Empty;
+        _skipVideoAfterQuizPending = false;
         _tasksByFrame.Clear();
         _taskSignaturesByFrame.Clear();
         _taskUrlsByFrame.Clear();
@@ -211,6 +214,7 @@ public partial class MainWindow : Window
         {
             _quizPaused = false;
             _quizWaitingForResult = false;
+            _skipVideoAfterQuizPending = false;
             _activeQuiz = null;
             QuizActionButton.Visibility = Visibility.Collapsed;
         }
@@ -277,7 +281,8 @@ public partial class MainWindow : Window
         {
             InteractiveQuizMode.AutoAttempt =>
                 $"互动题 {_settings.PreferredOption}→{_settings.SecondaryOption}→其余",
-            InteractiveQuizMode.Skip => "学习测验自动跳过",
+            InteractiveQuizMode.Skip => "关闭测验后继续当前视频",
+            InteractiveQuizMode.SkipCurrentVideo => "互动测验时跳到下一个视频",
             _ => "互动题暂停提示",
         };
         ModeSummaryText.Text = $"{mute} · {cursor} · {quiz}";
@@ -401,6 +406,7 @@ public partial class MainWindow : Window
 
         _automationRunning = false;
         _lockDriven = false;
+        _skipVideoAfterQuizPending = false;
         _ = _bridge.SetFocusEmulationAsync(false);
         StatusText.Text = status;
         SaveCheckpoint();
@@ -538,14 +544,23 @@ public partial class MainWindow : Window
                 $"Interactive quiz detected: type={snapshot.QuestionType}, "
                 + $"options={snapshot.Options.Count}, attempts={_quizAttempts.Count}.");
 
-            if (_settings.QuizMode == InteractiveQuizMode.Skip)
+            if (_settings.QuizMode is InteractiveQuizMode.Skip or InteractiveQuizMode.SkipCurrentVideo)
             {
                 _quizPaused = false;
                 _quizWaitingForResult = true;
                 _automationRunning = true;
-                StatusText.Text = "检测到视频学习测验，正在尝试自动跳过…";
-                AppLog.Info("Learning quiz skip requested.");
-                _bridge.SkipQuiz(_activeQuizFrameId);
+                _skipVideoAfterQuizPending =
+                    _settings.QuizMode == InteractiveQuizMode.SkipCurrentVideo;
+                StatusText.Text = _skipVideoAfterQuizPending
+                    ? "检测到视频互动测验，正在跳过当前视频…"
+                    : "检测到视频学习测验，正在尝试自动跳过…";
+                AppLog.Info(
+                    _skipVideoAfterQuizPending
+                        ? "Learning quiz current-video skip requested."
+                        : "Learning quiz skip requested.");
+                _bridge.SkipQuiz(
+                    _activeQuizFrameId,
+                    resumePlayback: !_skipVideoAfterQuizPending);
                 return;
             }
 
@@ -604,8 +619,26 @@ public partial class MainWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
+            if (_settings.QuizMode == InteractiveQuizMode.SkipCurrentVideo
+                && _skipVideoAfterQuizPending)
+            {
+                _quizPaused = false;
+                _quizWaitingForResult = true;
+                _activeQuiz = null;
+                _activeQuizFrameId = string.Empty;
+                _quizAttempts = Array.Empty<InteractiveQuizAttempt>();
+                _quizAttemptIndex = 0;
+                QuizActionButton.Visibility = Visibility.Collapsed;
+                StatusText.Text = message;
+                _automationRunning = true;
+                AppLog.Info("Interactive quiz closed; advancing to the next video.");
+                _ = AdvanceAfterQuizSkipAsync();
+                return;
+            }
+
             _quizPaused = false;
             _quizWaitingForResult = false;
+            _skipVideoAfterQuizPending = false;
             _activeQuiz = null;
             _activeQuizFrameId = string.Empty;
             _quizAttempts = Array.Empty<InteractiveQuizAttempt>();
@@ -615,6 +648,26 @@ public partial class MainWindow : Window
             _automationRunning = true;
             _bridge.Start(_settings.Muted, 0);
             AppLog.Info("Interactive quiz skipped.");
+        });
+    }
+
+    private void OnQuizSkipFailed(object? sender, string message)
+    {
+        Dispatcher.Invoke(() =>
+        {
+            if (_settings.QuizMode == InteractiveQuizMode.SkipCurrentVideo
+                && _skipVideoAfterQuizPending)
+            {
+                _quizPaused = false;
+                _quizWaitingForResult = true;
+                _automationRunning = true;
+                StatusText.Text = "未能关闭互动测验，正在尝试直接切换到下一个视频…";
+                AppLog.Warn(message);
+                _ = AdvanceAfterQuizSkipAsync();
+                return;
+            }
+
+            PauseForQuiz(message);
         });
     }
 
@@ -651,14 +704,180 @@ public partial class MainWindow : Window
         Dispatcher.Invoke(() => PauseForQuiz(message));
     }
 
+    private async Task AdvanceAfterQuizSkipAsync()
+    {
+        if (_advancing)
+        {
+            return;
+        }
+
+        _advancing = true;
+        var previousVideoKey = _currentVideo?.TaskKey ?? string.Empty;
+        try
+        {
+            _bridge.Scan();
+            await Task.Delay(TimeSpan.FromMilliseconds(800));
+            if (!_automationRunning)
+            {
+                return;
+            }
+
+            var currentTaskKey = FindCurrentVideoTaskKey();
+            foreach (var key in new[]
+                     {
+                         currentTaskKey,
+                         _selectedTaskKey,
+                         _currentVideo?.TaskKey ?? string.Empty,
+                     }.Where(key => !string.IsNullOrWhiteSpace(key)))
+            {
+                _attemptedTaskKeys.Add(key);
+            }
+
+            var videos = AllTasks()
+                .Where(task => task.Kind == "video")
+                .OrderBy(task => task.Order)
+                .ThenBy(task => task.Title, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var next = videos.Count == 0
+                ? null
+                : TaskQueuePlanner.FindNext(
+                    videos,
+                    _selectedTaskKey,
+                    currentTaskKey,
+                    _completedTaskKeys,
+                    _attemptedTaskKeys);
+
+            if (next is null)
+            {
+                if (await AdvancePastNonVideoTasksAsync(previousVideoKey))
+                {
+                    CompleteQuizVideoSkip("已跳过互动测验和当前视频，正在进入后续视频。");
+                    return;
+                }
+
+                PauseForQuiz("已跳过互动测验，但没有找到可进入的下一个视频；后续内容可能被前置任务锁定。");
+                AppLog.Warn("No next video was available after skipping the current video.");
+                return;
+            }
+
+            _selectedTaskKey = next.Key;
+            StatusText.Text = $"已跳过当前视频，正在切换到下一个视频：{next.Title}";
+            AppLog.Info($"Skipping quiz video to next task {next.Key}.");
+            _bridge.ClickTask(next.Key);
+
+            var changed = await WaitForDifferentVideoAsync(
+                previousVideoKey,
+                TimeSpan.FromSeconds(12));
+            if (!changed && _automationRunning)
+            {
+                _bridge.ClickNextFallback();
+                changed = await WaitForDifferentVideoAsync(
+                    previousVideoKey,
+                    TimeSpan.FromSeconds(8));
+            }
+
+            if (!changed)
+            {
+                if (!string.IsNullOrWhiteSpace(currentTaskKey))
+                {
+                    _selectedTaskKey = currentTaskKey;
+                }
+                PauseForQuiz("互动测验已处理，但未能切换到下一个视频，请手动检查页面。");
+                return;
+            }
+
+            _attemptedTaskKeys.Add(next.Key);
+            CompleteQuizVideoSkip($"已跳过互动测验，正在播放下一个视频：{next.Title}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Skip quiz video and advance failed.", ex);
+            PauseForQuiz("跳过当前视频失败，请手动检查页面。");
+        }
+        finally
+        {
+            _advancing = false;
+        }
+    }
+
+    private void CompleteQuizVideoSkip(string status)
+    {
+        _quizPaused = false;
+        _quizWaitingForResult = false;
+        _skipVideoAfterQuizPending = false;
+        _activeQuiz = null;
+        _activeQuizFrameId = string.Empty;
+        _quizAttempts = Array.Empty<InteractiveQuizAttempt>();
+        _quizAttemptIndex = 0;
+        QuizActionButton.Visibility = Visibility.Collapsed;
+        _automationRunning = true;
+        StatusText.Text = status;
+        _bridge.Start(_settings.Muted, 0);
+        AppLog.Info("Interactive quiz current video skipped and next video selected.");
+    }
+
+    private string FindCurrentVideoTaskKey()
+    {
+        var videos = AllTasks().Where(task => task.Kind == "video").ToList();
+        var current = videos.FirstOrDefault(task => task.Current)
+                      ?? videos.FirstOrDefault(task =>
+                          string.Equals(task.Key, _selectedTaskKey, StringComparison.OrdinalIgnoreCase))
+                      ?? videos.FirstOrDefault(task =>
+                          string.Equals(task.Key, _currentVideo?.TaskKey, StringComparison.OrdinalIgnoreCase));
+
+        if (current is not null)
+        {
+            return current.Key;
+        }
+
+        var title = _currentVideo?.Title;
+        var titleMatch = !string.IsNullOrWhiteSpace(title)
+            ? videos.FirstOrDefault(task =>
+                task.Title.Contains(title, StringComparison.OrdinalIgnoreCase)
+                || title.Contains(task.Title, StringComparison.OrdinalIgnoreCase))
+            : null;
+        return titleMatch?.Key
+               ?? (!string.IsNullOrWhiteSpace(_selectedTaskKey)
+                   ? _selectedTaskKey
+                   : _currentVideo?.TaskKey ?? string.Empty);
+    }
+
+    private async Task<bool> WaitForDifferentVideoAsync(string previousVideoKey, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (!_automationRunning)
+            {
+                return false;
+            }
+
+            if (_currentVideo is { Ended: false } current
+                && !string.IsNullOrWhiteSpace(current.TaskKey)
+                && !string.Equals(
+                    current.TaskKey,
+                    previousVideoKey,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+        }
+
+        return false;
+    }
+
     private void PauseForQuiz(string message)
     {
         _quizPaused = true;
         _quizWaitingForResult = false;
         _automationRunning = false;
+        _skipVideoAfterQuizPending = false;
         _bridge.Pause();
         _ = _bridge.SetFocusEmulationAsync(false);
-        QuizActionButton.Content = _settings.QuizMode == InteractiveQuizMode.Skip
+        QuizActionButton.Content = _settings.QuizMode is InteractiveQuizMode.Skip
+            or InteractiveQuizMode.SkipCurrentVideo
             ? "尝试自动答题"
             : "尝试处理互动题";
         QuizActionButton.Visibility = Visibility.Visible;
@@ -731,6 +950,7 @@ public partial class MainWindow : Window
             _taskUrlsByFrame.Clear();
             _quizPaused = false;
             _quizWaitingForResult = false;
+            _skipVideoAfterQuizPending = false;
             _activeQuiz = null;
             _activeQuizFrameId = string.Empty;
             _quizAttempts = Array.Empty<InteractiveQuizAttempt>();

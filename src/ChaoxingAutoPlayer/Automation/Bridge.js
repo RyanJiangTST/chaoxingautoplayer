@@ -616,18 +616,28 @@
     submit.click();
   };
 
-  const skipQuiz = () => {
+  const skipQuiz = (resumePlayback = true) => {
+    const finishSkip = message => {
+      resetQuizState();
+      if (resumePlayback) {
+        playCurrent();
+      } else {
+        pause();
+      }
+      post("quizSkipped", {
+        message: resumePlayback ? message : "学习测验已关闭，准备切换到下一个视频。"
+      });
+    };
+
     const quiz = readQuiz();
     if (!quiz) {
-      resetQuizState();
-      post("quizSkipped", { message: "学习测验已关闭，继续播放。" });
-      playCurrent();
+      finishSkip("学习测验已关闭，继续播放。");
       return;
     }
 
     const control = findQuizSkipControl(quiz.root);
     if (!control) {
-      post("quizNeedsAttention", {
+      post("quizSkipFailed", {
         message: "当前学习测验没有可识别的“关闭/跳过”入口，请手动处理或切换为自动作答。"
       });
       return;
@@ -639,7 +649,7 @@
       control.click();
     } catch {
       state.quizSkipping = false;
-      post("quizNeedsAttention", { message: "点击学习测验的跳过入口失败，请手动处理。" });
+      post("quizSkipFailed", { message: "点击学习测验的跳过入口失败，请手动处理。" });
       return;
     }
 
@@ -648,13 +658,11 @@
       const sameQuiz = Boolean(remaining && quizSignatureFor(remaining) === signature);
       state.quizSkipping = false;
       if (!sameQuiz) {
-        resetQuizState();
-        post("quizSkipped", { message: "已自动跳过学习测验，继续播放。" });
-        playCurrent();
+        finishSkip("已自动跳过学习测验，继续播放。");
         return;
       }
 
-      post("quizNeedsAttention", {
+      post("quizSkipFailed", {
         message: "学习测验未能自动关闭，请手动处理或切换为自动作答。"
       });
     }, 1200);
@@ -690,6 +698,9 @@
     state.running = true;
     state.muted = message?.muted !== false;
     state.resumeAt = Number(message?.resumeAt) || 0;
+    if (!readQuiz()) {
+      resetQuizState();
+    }
     enforceMute();
     playCurrent();
     simulateMouse();
@@ -735,7 +746,7 @@
         resolveQuiz(message.optionIndexes);
         break;
       case "skipQuiz":
-        skipQuiz();
+        skipQuiz(message.resumePlayback !== false);
         break;
       case "setMuted":
         state.muted = Boolean(message.muted);

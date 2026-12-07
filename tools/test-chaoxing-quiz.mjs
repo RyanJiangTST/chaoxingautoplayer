@@ -64,6 +64,7 @@ const inject = `(() => {
   window.__cxapFakeQuizSelected = [];
   window.__cxapFakeQuizSubmissions = [];
   window.__cxapFakeQuizContinued = false;
+  window.__cxapFakeQuizClosed = false;
   const panel = document.createElement("div");
   panel.id = "cxap-fake-quiz";
   panel.className = "ans-videoquiz";
@@ -74,14 +75,20 @@ const inject = `(() => {
     "<li class='ans-videoquiz-opt'><label><input name='ans-videoquiz-opt' type='radio' value='${quizCase === "correct" ? "true" : "false"}'> A. 首选选项</label></li>",
     "<li class='ans-videoquiz-opt'><label><input name='ans-videoquiz-opt' type='radio' value='false'> B. 错误选项</label></li>",
     "</ul>",
+    "<a class='ans-videoquiz-close' id='videoquiz-close' href='javascript:;' style='${quizCase === "no-close" ? "display:none" : ""}'>关闭</a> ",
     "<a class='ans-videoquiz-submit' id='videoquiz-submit' href='javascript:;'>提交</a> ",
     "<a class='ans-videoquiz-back' id='knowledgeBack' href='javascript:;' style='display:none'>回答错误</a> ",
     "<a class='ans-videoquiz-continue' id='videoquiz-continue' href='javascript:;' style='display:none'>继续学习</a>"
   ].join("");
   document.body.appendChild(panel);
+  const closeButton = panel.querySelector("#videoquiz-close");
   const submit = panel.querySelector("#videoquiz-submit");
   const back = panel.querySelector("#knowledgeBack");
   const continueButton = panel.querySelector("#videoquiz-continue");
+  closeButton.addEventListener("click", () => {
+    window.__cxapFakeQuizClosed = true;
+    panel.remove();
+  });
   submit.addEventListener("click", () => {
     const selected = Array.from(panel.querySelectorAll("input")).map(input => ({
       value: input.value,
@@ -125,6 +132,7 @@ const result = await call("Runtime.evaluate", {
       selected: window.__cxapFakeQuizSelected,
       submissions: window.__cxapFakeQuizSubmissions,
       continued: window.__cxapFakeQuizContinued,
+      closed: window.__cxapFakeQuizClosed,
       panelExists: Boolean(panel),
       panelRects: panel?.getClientRects().length ?? 0,
       panelDisplay: style?.display ?? "",

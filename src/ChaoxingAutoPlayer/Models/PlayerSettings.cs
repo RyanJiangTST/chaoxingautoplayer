@@ -11,6 +11,7 @@ public enum InteractiveQuizMode
     PauseAndPrompt,
     AutoAttempt,
     Skip,
+    SkipCurrentVideo,
 }
 
 public sealed class PlayerSettings

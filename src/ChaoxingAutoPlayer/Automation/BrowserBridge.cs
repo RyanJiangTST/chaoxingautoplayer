@@ -77,6 +77,8 @@ public sealed class BrowserBridge : IDisposable
 
     public event EventHandler<string>? QuizSkipped;
 
+    public event EventHandler<string>? QuizSkipFailed;
+
     public event EventHandler<string>? QuizWrong;
 
     public event EventHandler<string>? QuizNeedsAttention;
@@ -168,21 +170,23 @@ public sealed class BrowserBridge : IDisposable
         SendQuizCommand(frameId, "resolveQuiz", optionIndexes);
     }
 
-    public void SkipQuiz(string frameId)
+    public void SkipQuiz(string frameId, bool resumePlayback = true)
     {
-        SendQuizCommand(frameId, "skipQuiz");
+        SendQuizCommand(frameId, "skipQuiz", resumePlayback: resumePlayback);
     }
 
     private void SendQuizCommand(
         string frameId,
         string command,
-        IReadOnlyList<int>? optionIndexes = null)
+        IReadOnlyList<int>? optionIndexes = null,
+        bool resumePlayback = true)
     {
         var message = JsonSerializer.Serialize(new
         {
             source = "chaoxing-auto-player",
             command,
             optionIndexes,
+            resumePlayback,
         });
         var frame = _frameIds
             .FirstOrDefault(pair => string.Equals(pair.Value, frameId, StringComparison.Ordinal))
@@ -205,6 +209,7 @@ public sealed class BrowserBridge : IDisposable
             source = "chaoxing-auto-player",
             command,
             optionIndexes,
+            resumePlayback,
         });
     }
 
@@ -459,6 +464,10 @@ public sealed class BrowserBridge : IDisposable
             else if (message.Type == "quizSkipped")
             {
                 QuizSkipped?.Invoke(this, message.Message ?? "学习测验已跳过。");
+            }
+            else if (message.Type == "quizSkipFailed")
+            {
+                QuizSkipFailed?.Invoke(this, message.Message ?? "学习测验未能跳过。");
             }
             else if (message.Type == "quizWrong")
             {
